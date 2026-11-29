@@ -31,14 +31,14 @@ type Query struct {
 }
 
 type Hit struct {
-	ID        string
-	SessionID string
-	Source    string
-	Project   string
-	Title     string
-	Time      time.Time
-	Snippet   string
-	Score     float64
+	ID        string    `json:"id"`
+	SessionID string    `json:"session_id"`
+	Source    string    `json:"source"`
+	Project   string    `json:"project"`
+	Title     string    `json:"title"`
+	Time      time.Time `json:"time"`
+	Snippet   string    `json:"snippet"`
+	Score     float64   `json:"score"`
 }
 
 func Search(ctx context.Context, st *store.Store, q Query) ([]Hit, error) {

@@ -87,3 +87,43 @@ func TestInitNoHistory(t *testing.T) {
 		t.Errorf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
 	}
 }
+
+func TestSearch(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join("..", "..", "internal", "source", "claudecode", "testdata"))
+	t.Setenv("TIDEMARK_DATA_DIR", t.TempDir())
+	t.Setenv("TIDEMARK_CONFIG_DIR", t.TempDir())
+
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"sync"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sync = %d, stderr %q", code, stderr.String())
+	}
+
+	tests := []struct {
+		args       []string
+		code       int
+		wantStdout string
+		wantStderr string
+	}{
+		{[]string{"search", "checkout", "fail"}, 0, "1. ", ""},
+		{[]string{"search", "checkout", "--source", "claudecode", "-n", "1"}, 0, "/home/dev/shop · ", ""},
+		{[]string{"search", "--json", "checkout"}, 0, `"session_id": "aaaa1111-0000-4000-8000-000000000001"`, ""},
+		{[]string{"search", "--json", "nothinglikethis"}, 0, "[]", ""},
+		{[]string{"search", "nothinglikethis"}, 0, "", "no matches"},
+		{[]string{"search", "checkout", "--since", "2027-01-01"}, 0, "", "no matches"},
+		{[]string{"search", "checkout", "--since", "yesterday"}, 2, "", "bad --since"},
+		{[]string{"search"}, 2, "", "usage: tidemark search"},
+	}
+	for _, tt := range tests {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run(context.Background(), tt.args, &stdout, &stderr); code != tt.code {
+			t.Errorf("run(%v) = %d, want %d, stderr %q", tt.args, code, tt.code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), tt.wantStdout) {
+			t.Errorf("run(%v) stdout = %q, want %q", tt.args, stdout.String(), tt.wantStdout)
+		}
+		if !strings.Contains(stderr.String(), tt.wantStderr) {
+			t.Errorf("run(%v) stderr = %q, want %q", tt.args, stderr.String(), tt.wantStderr)
+		}
+	}
+}

@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/yakovlef/tidemark/internal/config"
 	"github.com/yakovlef/tidemark/internal/index"
+	"github.com/yakovlef/tidemark/internal/search"
 	"github.com/yakovlef/tidemark/internal/source"
 	"github.com/yakovlef/tidemark/internal/source/claudecode"
 	"github.com/yakovlef/tidemark/internal/store"
@@ -25,6 +30,7 @@ Usage:
 Commands:
   init      create the config, find sources and run the first sync
   sync      index new and changed sessions [--source NAME] [--reindex]
+  search    search the index [--json] [-n N] [--source NAME] [--project PATH] [--since YYYY-MM-DD]
   version   print version
 `
 
@@ -45,6 +51,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runInit(ctx, args[1:], stdout, stderr)
 	case "sync":
 		return runSync(ctx, args[1:], stderr)
+	case "search":
+		return runSearch(ctx, args[1:], stdout, stderr)
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return 0
@@ -93,11 +101,7 @@ func syncAll(ctx context.Context, srcs []source.Source, reindex bool, stderr io.
 	if err != nil {
 		return fail(stderr, err)
 	}
-	dbPath, err := store.DefaultPath()
-	if err != nil {
-		return fail(stderr, err)
-	}
-	st, err := store.Open(ctx, dbPath)
+	st, err := openStore(ctx)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -176,6 +180,94 @@ func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	fmt.Fprint(stdout, connect)
 	return 0
+}
+
+func runSearch(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("search", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	asJSON := fs.Bool("json", false, "print hits as JSON")
+	limit := fs.Int("n", search.DefaultLimit, "max hits")
+	src := fs.String("source", "", "only this source")
+	project := fs.String("project", "", "only this project path and its subfolders")
+	since := fs.String("since", "", "only turns from this date on, YYYY-MM-DD")
+
+	// flag stops at the first word, so parse again after each one to allow flags after the query.
+	var words []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		words = append(words, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+	if len(words) == 0 {
+		fmt.Fprintln(stderr, "usage: tidemark search <query> [flags]")
+		return 2
+	}
+
+	q := search.Query{Text: strings.Join(words, " "), Limit: *limit, Source: *src, Project: *project}
+	if *since != "" {
+		t, err := time.ParseInLocation(time.DateOnly, *since, time.Local)
+		if err != nil {
+			fmt.Fprintf(stderr, "bad --since %q, want YYYY-MM-DD\n", *since)
+			return 2
+		}
+		q.Since = t
+	}
+	q.CWD, _ = os.Getwd()
+
+	st, err := openStore(ctx)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	defer func() { _ = st.Close() }()
+
+	hits, err := search.Search(ctx, st, q)
+	if err != nil {
+		return fail(stderr, err)
+	}
+
+	if *asJSON {
+		if hits == nil {
+			hits = []search.Hit{}
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(hits); err != nil {
+			return fail(stderr, err)
+		}
+		return 0
+	}
+	if len(hits) == 0 {
+		fmt.Fprintln(stderr, "no matches")
+		return 0
+	}
+	home, _ := os.UserHomeDir()
+	for i, h := range hits {
+		fmt.Fprintf(stdout, "%d. %s\n   %s · %s · %s\n   %s\n   id %s\n\n",
+			i+1, h.Title, shortPath(h.Project, home), h.Time.Local().Format("2006-01-02 15:04"), h.Source,
+			strings.Join(strings.Fields(h.Snippet), " "), h.ID)
+	}
+	return 0
+}
+
+func shortPath(p, home string) string {
+	if home != "" && (p == home || strings.HasPrefix(p, home+string(filepath.Separator))) {
+		return "~" + p[len(home):]
+	}
+	return p
+}
+
+func openStore(ctx context.Context) (*store.Store, error) {
+	path, err := store.DefaultPath()
+	if err != nil {
+		return nil, err
+	}
+	return store.Open(ctx, path)
 }
 
 func fail(stderr io.Writer, err error) int {
