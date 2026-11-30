@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,5 +128,59 @@ func TestSearch(t *testing.T) {
 		if !strings.Contains(stderr.String(), tt.wantStderr) {
 			t.Errorf("run(%v) stderr = %q, want %q", tt.args, stderr.String(), tt.wantStderr)
 		}
+	}
+}
+
+func TestMCP(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join("..", "..", "internal", "source", "claudecode", "testdata"))
+	t.Setenv("TIDEMARK_DATA_DIR", t.TempDir())
+	t.Setenv("TIDEMARK_CONFIG_DIR", t.TempDir())
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	stdin = inR
+	t.Cleanup(func() { stdin = os.Stdin })
+	var stderr bytes.Buffer
+	done := make(chan int)
+	go func() {
+		done <- run(context.Background(), []string{"mcp"}, outW, &stderr)
+		_ = outW.Close()
+	}()
+
+	for _, msg := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"query":"checkout"}}}`,
+	} {
+		if _, err := io.WriteString(inW, msg+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sc := bufio.NewScanner(outR)
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		var resp struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      int             `json:"id"`
+			Result  json.RawMessage `json:"result"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &resp); err != nil || resp.JSONRPC != "2.0" {
+			t.Fatalf("stdout line is not JSON-RPC: %q", sc.Text())
+		}
+		if resp.ID == 2 {
+			if !strings.Contains(string(resp.Result), "aaaa1111-0000-4000-8000-000000000001") {
+				t.Errorf("search result = %s", resp.Result)
+			}
+			break
+		}
+	}
+	_ = inW.Close()
+	go func() { _, _ = io.Copy(io.Discard, outR) }()
+	if code := <-done; code != 0 {
+		t.Errorf("mcp = %d, stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "sync done") {
+		t.Errorf("stderr = %q, want lazy sync", stderr.String())
 	}
 }

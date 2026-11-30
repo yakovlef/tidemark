@@ -6,21 +6,36 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/gofrs/flock"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/yakovlef/tidemark/internal/config"
 	"github.com/yakovlef/tidemark/internal/index"
+	"github.com/yakovlef/tidemark/internal/mcpserver"
 	"github.com/yakovlef/tidemark/internal/search"
 	"github.com/yakovlef/tidemark/internal/source"
 	"github.com/yakovlef/tidemark/internal/source/claudecode"
 	"github.com/yakovlef/tidemark/internal/store"
 )
 
-var version = "dev"
+var (
+	version               = "dev"
+	stdin   io.ReadCloser = os.Stdin
+)
+
+const (
+	lastSyncKey = "last_sync"
+	syncEvery   = 5 * time.Minute
+)
 
 const usage = `tidemark: searchable memory from the history your AI agents already wrote
 
@@ -31,6 +46,7 @@ Commands:
   init      create the config, find sources and run the first sync
   sync      index new and changed sessions [--source NAME] [--reindex]
   search    search the index [--json] [-n N] [--source NAME] [--project PATH] [--since YYYY-MM-DD]
+  mcp       run the MCP server on stdin/stdout
   version   print version
 `
 
@@ -53,6 +69,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runSync(ctx, args[1:], stderr)
 	case "search":
 		return runSearch(ctx, args[1:], stdout, stderr)
+	case "mcp":
+		return runMCP(ctx, args[1:], stdout, stderr)
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return 0
@@ -106,27 +124,65 @@ func syncAll(ctx context.Context, srcs []source.Source, reindex bool, stderr io.
 		return fail(stderr, err)
 	}
 	defer func() { _ = st.Close() }()
+	lock, err := syncLock()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := lock.Lock(); err != nil {
+		return fail(stderr, err)
+	}
+	defer func() { _ = lock.Unlock() }()
 
-	for _, src := range srcs {
-		name := src.Name()
-		stats, err := index.Sync(ctx, st, src, index.Options{
-			Patterns: cfg.Redact.Patterns,
-			Reindex:  reindex,
-			Progress: func(done, total int) { fmt.Fprintf(stderr, "\r%s: %d/%d files", name, done, total) },
+	progress := false
+	err = indexSources(ctx, st, srcs, cfg.Redact.Patterns, reindex,
+		func(name string, done, total int) {
+			progress = true
+			fmt.Fprintf(stderr, "\r%s: %d/%d files", name, done, total)
+		},
+		func(name string, stats index.Stats) {
+			if progress {
+				fmt.Fprintln(stderr)
+				progress = false
+			}
+			note := ""
+			if stats.Reindex {
+				note = ", reindexed"
+			}
+			fmt.Fprintf(stderr, "%s: %d files, %d changed, %d segments%s\n", name, stats.Files, stats.Changed, stats.Segments, note)
 		})
-		if stats.Files > 0 {
+	if err != nil {
+		if progress {
 			fmt.Fprintln(stderr)
 		}
-		if err != nil {
-			return fail(stderr, fmt.Errorf("%s: %w", name, err))
-		}
-		note := ""
-		if stats.Reindex {
-			note = ", reindexed"
-		}
-		fmt.Fprintf(stderr, "%s: %d files, %d changed, %d segments%s\n", name, stats.Files, stats.Changed, stats.Segments, note)
+		return fail(stderr, err)
 	}
 	return 0
+}
+
+func indexSources(ctx context.Context, st *store.Store, srcs []source.Source, patterns []string, reindex bool,
+	progress func(name string, done, total int), report func(name string, stats index.Stats),
+) error {
+	for _, src := range srcs {
+		name := src.Name()
+		opt := index.Options{Patterns: patterns, Reindex: reindex}
+		if progress != nil {
+			opt.Progress = func(done, total int) { progress(name, done, total) }
+		}
+		stats, err := index.Sync(ctx, st, src, opt)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		report(name, stats)
+	}
+	return st.SetMeta(ctx, lastSyncKey, strconv.FormatInt(time.Now().Unix(), 10))
+}
+
+func syncLock() (*flock.Flock, error) {
+	path, err := store.DefaultPath()
+	if err != nil {
+		return nil, err
+	}
+	return flock.New(filepath.Join(filepath.Dir(path), "sync.lock")), nil
 }
 
 const connect = `
@@ -254,6 +310,74 @@ func runSearch(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	return 0
 }
+
+func runMCP(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	log := slog.New(slog.NewTextHandler(stderr, nil))
+
+	cfgPath, err := config.DefaultPath()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	st, err := openStore(ctx)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	defer func() { _ = st.Close() }()
+	lock, err := syncLock()
+	if err != nil {
+		return fail(stderr, err)
+	}
+
+	var mu sync.Mutex
+	fresh := func(ctx context.Context) {
+		mu.Lock()
+		defer mu.Unlock()
+		last, err := st.Meta(ctx, lastSyncKey)
+		if err != nil {
+			log.Warn("read last sync", "err", err)
+			return
+		}
+		if sec, err := strconv.ParseInt(last, 10, 64); err == nil && time.Since(time.Unix(sec, 0)) < syncEvery {
+			return
+		}
+		if ok, err := lock.TryLock(); !ok {
+			if err != nil {
+				log.Warn("sync lock", "err", err)
+			}
+			return
+		}
+		defer func() { _ = lock.Unlock() }()
+		start := time.Now()
+		err = indexSources(ctx, st, sources(), cfg.Redact.Patterns, false, nil, func(name string, stats index.Stats) {
+			log.Info("synced", "source", name, "changed", stats.Changed, "segments", stats.Segments)
+		})
+		if err != nil {
+			log.Warn("sync", "err", err)
+			return
+		}
+		log.Info("sync done", "took", time.Since(start).Round(time.Millisecond))
+	}
+
+	cwd, _ := os.Getwd()
+	srv := mcpserver.New(st, mcpserver.Options{Version: version, CWD: cwd, Fresh: fresh})
+	if err := srv.Run(ctx, &mcp.IOTransport{Reader: stdin, Writer: nopCloser{stdout}}); err != nil && ctx.Err() == nil {
+		return fail(stderr, err)
+	}
+	return 0
+}
+
+type nopCloser struct{ io.Writer }
+
+func (nopCloser) Close() error { return nil }
 
 func shortPath(p, home string) string {
 	if home != "" && (p == home || strings.HasPrefix(p, home+string(filepath.Separator))) {
