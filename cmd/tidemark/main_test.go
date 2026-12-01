@@ -184,3 +184,40 @@ func TestMCP(t *testing.T) {
 		t.Errorf("stderr = %q, want lazy sync", stderr.String())
 	}
 }
+
+func TestDoctor(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join("..", "..", "internal", "source", "claudecode", "testdata"))
+	t.Setenv("TIDEMARK_DATA_DIR", t.TempDir())
+	cfgDir := t.TempDir()
+	t.Setenv("TIDEMARK_CONFIG_DIR", cfgDir)
+
+	doctor := func(code int, want ...string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if got := run(context.Background(), []string{"doctor"}, &stdout, &stderr); got != code {
+			t.Errorf("doctor = %d, want %d, stdout %q", got, code, stdout.String())
+		}
+		out := strings.Join(strings.Fields(stdout.String()), " ")
+		for _, s := range want {
+			if !strings.Contains(out, s) {
+				t.Errorf("stdout = %q, want %q", out, s)
+			}
+		}
+	}
+
+	doctor(1, "not found, run tidemark init", "redaction ok")
+
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"init"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("init = %d, stderr %q", code, stderr.String())
+	}
+	doctor(0, "database ok", "claudecode ok", "1 files, 1 indexed", "last sync ok")
+
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("[redact]\npatterns = ['(']\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(context.Background(), []string{"sync"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("sync with a bad pattern = %d, want 1", code)
+	}
+	doctor(1, "redaction FAIL", "last sync failed: redact pattern")
+}

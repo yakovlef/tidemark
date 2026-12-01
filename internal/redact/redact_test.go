@@ -88,3 +88,13 @@ func BenchmarkRedact(b *testing.B) {
 		r.Redact(text)
 	}
 }
+
+func TestSelfTest(t *testing.T) {
+	r, err := New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.SelfTest(); err != nil || n == 0 {
+		t.Errorf("SelfTest() = %d, %v", n, err)
+	}
+}

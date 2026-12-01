@@ -103,3 +103,25 @@ func (s *Store) apply(ctx context.Context, version int, body string) error {
 	}
 	return tx.Commit()
 }
+
+func (s *Store) Check(ctx context.Context) error {
+	var res string
+	if err := s.db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&res); err != nil {
+		return err
+	}
+	if res != "ok" {
+		return fmt.Errorf("quick_check: %s", res)
+	}
+	if _, err := s.db.ExecContext(ctx, "INSERT INTO fts(fts) VALUES('integrity-check')"); err != nil {
+		return fmt.Errorf("fts5: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) Indexed(ctx context.Context, source string) (files, segments int, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM files WHERE source = ?),
+		(SELECT count(*) FROM segments JOIN sessions ON sessions.id = segments.session_id WHERE sessions.source = ?)`,
+		source, source).Scan(&files, &segments)
+	return files, segments, err
+}

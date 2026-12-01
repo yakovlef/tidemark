@@ -37,6 +37,7 @@ type Record struct {
 
 type Source interface {
 	Name() string
+	Root() string
 	Files(ctx context.Context) ([]File, error)
 	Parse(ctx context.Context, f File, from int64) iter.Seq2[Record, error]
 }

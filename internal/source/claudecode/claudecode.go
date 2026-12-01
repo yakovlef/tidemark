@@ -36,6 +36,8 @@ func DefaultRoot() string {
 
 func (s *Source) Name() string { return "claudecode" }
 
+func (s *Source) Root() string { return s.root }
+
 func (s *Source) Files(_ context.Context) ([]source.File, error) {
 	paths, err := filepath.Glob(filepath.Join(s.root, "*", "*.jsonl"))
 	if err != nil {

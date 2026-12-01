@@ -75,3 +75,14 @@ func TestDefaultPathRespectsEnv(t *testing.T) {
 		t.Fatalf("DefaultPath = %q, %v", p, err)
 	}
 }
+
+func TestCheck(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	if err := s.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if files, segs, err := s.Indexed(ctx, "claudecode"); err != nil || files != 0 || segs != 0 {
+		t.Errorf("Indexed() = %d, %d, %v", files, segs, err)
+	}
+}
