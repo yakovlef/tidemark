@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"text/tabwriter"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -21,6 +22,7 @@ import (
 	"github.com/yakovlef/tidemark/internal/config"
 	"github.com/yakovlef/tidemark/internal/index"
 	"github.com/yakovlef/tidemark/internal/mcpserver"
+	"github.com/yakovlef/tidemark/internal/redact"
 	"github.com/yakovlef/tidemark/internal/search"
 	"github.com/yakovlef/tidemark/internal/source"
 	"github.com/yakovlef/tidemark/internal/source/claudecode"
@@ -33,8 +35,9 @@ var (
 )
 
 const (
-	lastSyncKey = "last_sync"
-	syncEvery   = 5 * time.Minute
+	lastSyncKey  = "last_sync"
+	syncErrorKey = "sync_error:"
+	syncEvery    = 5 * time.Minute
 )
 
 const usage = `tidemark: searchable memory from the history your AI agents already wrote
@@ -47,6 +50,7 @@ Commands:
   sync      index new and changed sessions [--source NAME] [--reindex]
   search    search the index [--json] [-n N] [--source NAME] [--project PATH] [--since YYYY-MM-DD]
   mcp       run the MCP server on stdin/stdout
+  doctor    check config, database, sources and redaction
   version   print version
 `
 
@@ -71,6 +75,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runSearch(ctx, args[1:], stdout, stderr)
 	case "mcp":
 		return runMCP(ctx, args[1:], stdout, stderr)
+	case "doctor":
+		return runDoctor(ctx, args[1:], stdout, stderr)
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return 0
@@ -170,7 +176,11 @@ func indexSources(ctx context.Context, st *store.Store, srcs []source.Source, pa
 		}
 		stats, err := index.Sync(ctx, st, src, opt)
 		if err != nil {
+			_ = st.SetMeta(ctx, syncErrorKey+name, err.Error())
 			return fmt.Errorf("%s: %w", name, err)
+		}
+		if err := st.SetMeta(ctx, syncErrorKey+name, ""); err != nil {
+			return err
 		}
 		report(name, stats)
 	}
@@ -373,6 +383,115 @@ func runMCP(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	return 0
+}
+
+func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	home, _ := os.UserHomeDir()
+	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	failed := false
+	report := func(check, status, detail string) {
+		failed = failed || status == "FAIL"
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", check, status, detail)
+	}
+	done := func() int {
+		_ = tw.Flush()
+		if failed {
+			return 1
+		}
+		return 0
+	}
+
+	cfgPath, err := config.DefaultPath()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		report("config", "FAIL", err.Error())
+	} else if _, err := os.Stat(cfgPath); err != nil {
+		report("config", "warn", shortPath(cfgPath, home)+" not found, using defaults")
+	} else {
+		report("config", "ok", shortPath(cfgPath, home))
+	}
+
+	red, err := redact.New(cfg.Redact.Patterns)
+	n := 0
+	if err == nil {
+		n, err = red.SelfTest()
+	}
+	if err != nil {
+		report("redaction", "FAIL", err.Error())
+	} else {
+		report("redaction", "ok", fmt.Sprintf("%d samples masked, %d custom patterns", n, len(cfg.Redact.Patterns)))
+	}
+
+	dbPath, err := store.DefaultPath()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fi, err := os.Stat(dbPath)
+	if err != nil {
+		report("database", "FAIL", shortPath(dbPath, home)+" not found, run tidemark init")
+		return done()
+	}
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		report("database", "FAIL", err.Error())
+		return done()
+	}
+	defer func() { _ = st.Close() }()
+	schema, err := st.SchemaVersion(ctx)
+	if err == nil {
+		err = st.Check(ctx)
+	}
+	if err != nil {
+		report("database", "FAIL", err.Error())
+		return done()
+	}
+	report("database", "ok", fmt.Sprintf("%s, schema %d, %.1f MB", shortPath(dbPath, home), schema, float64(fi.Size())/(1<<20)))
+
+	for _, src := range sources() {
+		name := src.Name()
+		files, err := src.Files(ctx)
+		if err != nil {
+			report(name, "FAIL", err.Error())
+			continue
+		}
+		indexed, segs, err := st.Indexed(ctx, name)
+		if err != nil {
+			report(name, "FAIL", err.Error())
+			continue
+		}
+		lastErr, err := st.Meta(ctx, syncErrorKey+name)
+		if err != nil {
+			report(name, "FAIL", err.Error())
+			continue
+		}
+		detail := fmt.Sprintf("%s, %d files, %d indexed, %d segments", shortPath(src.Root(), home), len(files), indexed, segs)
+		switch {
+		case lastErr != "":
+			report(name, "FAIL", detail+", last sync failed: "+lastErr)
+		case len(files) == 0:
+			report(name, "warn", detail+", no history found")
+		default:
+			report(name, "ok", detail)
+		}
+	}
+
+	last, err := st.Meta(ctx, lastSyncKey)
+	if err != nil {
+		report("last sync", "FAIL", err.Error())
+	} else if sec, err := strconv.ParseInt(last, 10, 64); err != nil {
+		report("last sync", "warn", "never, run tidemark sync")
+	} else {
+		report("last sync", "ok", time.Since(time.Unix(sec, 0)).Round(time.Second).String()+" ago")
+	}
+	return done()
 }
 
 type nopCloser struct{ io.Writer }
