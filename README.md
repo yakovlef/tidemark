@@ -2,12 +2,106 @@
 
 Searchable memory from the history your AI agents already wrote.
 
-Claude Code, Codex and other agents keep every session on disk: prompts, answers, commands, errors, decisions. tidemark indexes that history locally (SQLite FTS5, BM25, no vectors), masks secrets, and lets any agent search it over MCP.
+Every Claude Code session starts from zero. The agent doesn't know that last month you already fixed the same flaky test, picked a library and rejected two others, or found out why the deploy breaks on Fridays. All of that is on your disk, in `~/.claude/projects`, and nobody can search it.
 
-> Work in progress. First release (v0.1.0) is planned for mid November 2026.
+tidemark indexes that history locally and gives your agent a search tool for it.
 
-- [Spec](docs/spec.md)
-- [Design decisions](docs/decisions.md)
+## What you get
+
+- **The agent remembers past work.** Ask "how did we fix the webhook retries last time?" and it finds the session, reads the turn and carries on from there.
+- **Less re-explaining.** Decisions, errors and commands from old sessions come back on their own, so you don't paste context into every new chat.
+- **Fast and local.** SQLite full-text search with BM25 ranking. No vectors, no cloud, no API keys. A search over a few thousand turns takes milliseconds.
+- **Secrets stay out.** API keys, tokens, passwords and connection strings are masked before anything is written to the index.
+
+## Quick start
+
+Download a binary for macOS, Linux or Windows from [Releases](https://github.com/yakovlef/tidemark/releases) and put it on your `PATH`. The macOS binary is not signed; if macOS blocks it, run `xattr -d com.apple.quarantine tidemark`.
+
+Or build it with Go 1.26+:
+
+```sh
+go install github.com/yakovlef/tidemark/cmd/tidemark@latest
+```
+
+Then:
+
+```sh
+tidemark init
+claude mcp add tidemark -- tidemark mcp
+```
+
+`init` creates the config, finds your Claude Code history and builds the index. The last line connects tidemark to Claude Code. Now just ask the agent about earlier work:
+
+> what did we decide about retries in the payment webhook?
+
+The agent calls `search`, then `get` to read the matching turn. The index is brought up to date before every search, so there is nothing to run by hand.
+
+## Search from the terminal
+
+```sh
+tidemark search webhook retry
+tidemark search "connection refused" --project ~/code/shop --since 2026-10-01
+tidemark search migration -n 3 --json
+```
+
+```
+1. Fix webhook retries
+   ~/code/shop · 2026-10-14 16:02 · claudecode
+   …retry with backoff only on 5xx, a 4xx means the payload is wrong and retrying won't help…
+   id 3f9c…
+```
+
+## Commands
+
+| Command | What it does |
+|---------|--------------|
+| `tidemark init` | create the config, find sources, run the first sync |
+| `tidemark sync` | index new and changed sessions (`--reindex` rebuilds everything) |
+| `tidemark search <query>` | search; flags `-n`, `--project`, `--since`, `--source`, `--json` |
+| `tidemark mcp` | run the MCP server (stdin/stdout) with the `search` and `get` tools |
+| `tidemark doctor` | check config, redaction, database and sources |
+| `tidemark version` | print the version |
+
+## Other agents
+
+Any MCP client can use the server. For Codex, add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.tidemark]
+command = "tidemark"
+args = ["mcp"]
+```
+
+v0.1 indexes Claude Code history only. Codex sessions come in v0.2.
+
+## Privacy
+
+- Everything stays on your machine. tidemark makes no network calls.
+- Secrets are masked with [gitleaks](https://github.com/gitleaks/gitleaks) rules plus built-in rules for env files and connection strings, before indexing.
+- Add your own patterns in `~/.config/tidemark/config.toml`:
+
+  ```toml
+  [redact]
+  patterns = ['acme-\w+']
+  ```
+
+- The index lives in `~/.local/share/tidemark/tidemark.db`. Delete it any time, `tidemark sync` rebuilds it.
+- Results from the session you are in right now are skipped, so a search never finds itself.
+
+## Paths
+
+| What | Default | Override |
+|------|---------|----------|
+| config | `~/.config/tidemark/config.toml` | `TIDEMARK_CONFIG_DIR` |
+| index | `~/.local/share/tidemark/tidemark.db` | `TIDEMARK_DATA_DIR` |
+| Claude Code history | `~/.claude/projects` | `CLAUDE_CONFIG_DIR` |
+
+## Roadmap
+
+- **v0.2**: Codex source, background sync, notes, session context injected at start
+- **v0.3**: LLM-written session cards, public eval with baselines
+
+Details in the [spec](docs/spec.md) and [design decisions](docs/decisions.md).
 
 ## License
 
