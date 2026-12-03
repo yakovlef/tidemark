@@ -27,6 +27,7 @@ type Query struct {
 	Project string
 	Since   time.Time
 	CWD     string
+	Exclude string
 	Now     time.Time
 }
 
@@ -52,7 +53,7 @@ func Search(ctx context.Context, st *store.Store, q Query) ([]Hit, error) {
 	if q.Now.IsZero() {
 		q.Now = time.Now()
 	}
-	f := store.Filter{Source: q.Source, Project: q.Project}
+	f := store.Filter{Source: q.Source, Project: q.Project, Exclude: q.Exclude}
 	if !q.Since.IsZero() {
 		f.Since = q.Since.Unix()
 	}
