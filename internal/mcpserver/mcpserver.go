@@ -24,6 +24,7 @@ const (
 type Options struct {
 	Version string
 	CWD     string
+	Exclude string
 	// Fresh runs before every tool call to bring the index up to date. Its errors must not fail the call.
 	Fresh func(ctx context.Context)
 }
@@ -82,7 +83,7 @@ func New(st *store.Store, opt Options) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn) (*mcp.CallToolResult, SearchOut, error) {
 		fresh(ctx)
-		q := search.Query{Text: in.Query, Limit: in.Limit, Source: in.Source, Project: in.Project, CWD: opt.CWD}
+		q := search.Query{Text: in.Query, Limit: in.Limit, Source: in.Source, Project: in.Project, CWD: opt.CWD, Exclude: opt.Exclude}
 		if in.Since != "" {
 			t, err := time.ParseInLocation(time.DateOnly, in.Since, time.Local)
 			if err != nil {

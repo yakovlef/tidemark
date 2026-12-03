@@ -179,6 +179,16 @@ func TestFilters(t *testing.T) {
 	}
 }
 
+func TestExcludeSession(t *testing.T) {
+	st := newStore(t)
+	addSession(t, st, "old", "claudecode", "/home/dev/shop", "", seg{text: "stripe webhook", age: 30})
+	addSession(t, st, "live", "claudecode", "/home/dev/shop", "", seg{text: "tidemark search stripe webhook", age: 0})
+
+	if got := run(t, st, Query{Text: "stripe webhook", Exclude: "live"}); len(got) != 1 || got[0] != "old-0" {
+		t.Errorf("exclude = %v", got)
+	}
+}
+
 func TestQuerySyntaxIsInert(t *testing.T) {
 	st := newStore(t)
 	addSession(t, st, "s1", "claudecode", "/p", "", seg{text: "near the end"})

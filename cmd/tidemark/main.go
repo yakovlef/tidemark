@@ -38,6 +38,8 @@ const (
 	lastSyncKey  = "last_sync"
 	syncErrorKey = "sync_error:"
 	syncEvery    = 5 * time.Minute
+	// Set by Claude Code for its child processes. The live session always matches its own query, so search skips it.
+	sessionEnv = "CLAUDE_CODE_SESSION_ID"
 )
 
 const usage = `tidemark: searchable memory from the history your AI agents already wrote
@@ -284,6 +286,7 @@ func runSearch(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		q.Since = t
 	}
 	q.CWD, _ = os.Getwd()
+	q.Exclude = os.Getenv(sessionEnv)
 
 	st, err := openStore(ctx)
 	if err != nil {
@@ -378,7 +381,7 @@ func runMCP(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	cwd, _ := os.Getwd()
-	srv := mcpserver.New(st, mcpserver.Options{Version: version, CWD: cwd, Fresh: fresh})
+	srv := mcpserver.New(st, mcpserver.Options{Version: version, CWD: cwd, Exclude: os.Getenv(sessionEnv), Fresh: fresh})
 	if err := srv.Run(ctx, &mcp.IOTransport{Reader: stdin, Writer: nopCloser{stdout}}); err != nil && ctx.Err() == nil {
 		return fail(stderr, err)
 	}

@@ -9,6 +9,7 @@ type Filter struct {
 	Source  string
 	Project string
 	Since   int64
+	Exclude string
 }
 
 type Candidate struct {
@@ -40,6 +41,10 @@ func (s *Store) Candidates(ctx context.Context, match string, f Filter, perSessi
 	if f.Project != "" {
 		q += " AND (ses.project = ? OR ses.project LIKE ? ESCAPE '\\')"
 		args = append(args, f.Project, escapeLike(strings.TrimSuffix(f.Project, "/"))+"/%")
+	}
+	if f.Exclude != "" {
+		q += " AND seg.session_id != ?"
+		args = append(args, f.Exclude)
 	}
 	if f.Since > 0 {
 		q += " AND seg.ts >= ?"
