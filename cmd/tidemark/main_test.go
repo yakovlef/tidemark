@@ -5,11 +5,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/yakovlef/tidemark/internal/store"
 )
 
 func TestRun(t *testing.T) {
@@ -220,4 +224,128 @@ func TestDoctor(t *testing.T) {
 		t.Fatalf("sync with a bad pattern = %d, want 1", code)
 	}
 	doctor(1, "redaction FAIL", "last sync failed: redact pattern")
+}
+
+func writeSession(t *testing.T, root, id, cwd, prompt string, day int) {
+	t.Helper()
+	dir := filepath.Join(root, "projects", strings.ReplaceAll(cwd, "/", "-"))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Date(2026, 10, day, 10, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	line := fmt.Sprintf(`{"type":"user","sessionId":%q,"cwd":%q,"timestamp":%q,"message":{"role":"user","content":%q}}`+"\n", id, cwd, ts, prompt)
+	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestContext(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	t.Setenv("TIDEMARK_DATA_DIR", t.TempDir())
+	t.Setenv("TIDEMARK_CONFIG_DIR", t.TempDir())
+	t.Setenv(sessionEnv, "")
+
+	for day := 1; day <= 7; day++ {
+		writeSession(t, root, fmt.Sprintf("0000000%d-0000-4000-8000-000000000000", day), "/home/dev/shop", fmt.Sprintf("shop task %d", day), day)
+	}
+	writeSession(t, root, "00000008-0000-4000-8000-000000000000", "/home/dev/shop/api", "api task", 8)
+	writeSession(t, root, "00000009-0000-4000-8000-000000000000", "/home/dev/shopping", "other project task", 9)
+	writeSession(t, root, "00000010-0000-4000-8000-000000000000", "/home/dev/blog", "blog task", 10)
+
+	hookInput := func(s string) {
+		stdin = io.NopCloser(strings.NewReader(s))
+		t.Cleanup(func() { stdin = os.Stdin })
+	}
+	ctxOut := func(args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(context.Background(), append([]string{"context"}, args...), &stdout, &stderr); code != 0 {
+			t.Fatalf("context = %d, stderr %q", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "level=") {
+			t.Errorf("log leaked to stdout: %q", stdout.String())
+		}
+		return stdout.String()
+	}
+
+	hookInput("")
+	out := ctxOut("--project", "/home/dev/shop")
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 1+5+1 {
+		t.Fatalf("output = %q, want header, 5 sessions, hint", out)
+	}
+	for i, want := range []string{"api task", "shop task 7", "shop task 6", "shop task 5", "shop task 4"} {
+		if !strings.Contains(lines[1+i], want) {
+			t.Errorf("line %d = %q, want %q", 1+i, lines[1+i], want)
+		}
+	}
+	if !strings.Contains(lines[1], "2026-10-08 api task (00000008)") || !strings.Contains(lines[6], "`search`") {
+		t.Errorf("output = %q", out)
+	}
+	for _, s := range []string{"other project task", "blog task"} {
+		if strings.Contains(out, s) {
+			t.Errorf("output has %q from another project", s)
+		}
+	}
+	if len(out) > 2048 {
+		t.Errorf("output is %d bytes", len(out))
+	}
+
+	hookInput(`{"session_id":"00000007-0000-4000-8000-000000000000","cwd":"/home/dev/shop","source":"startup"}`)
+	out = ctxOut()
+	if strings.Contains(out, "shop task 7") || !strings.Contains(out, "shop task 3") || strings.Contains(out, "blog task") {
+		t.Errorf("hook input output = %q", out)
+	}
+
+	hookInput(`{"cwd":"/home/dev/blog"}`)
+	if out = ctxOut(); !strings.Contains(out, "blog task") || strings.Contains(out, "shop") {
+		t.Errorf("blog output = %q", out)
+	}
+
+	hookInput("not json")
+	if out = ctxOut("--project", "/home/dev/nothing"); out != "" {
+		t.Errorf("empty project output = %q, want nothing", out)
+	}
+}
+
+func TestContextTruncatesTitles(t *testing.T) {
+	var buf bytes.Buffer
+	writeContext(&buf, []store.RecentSession{{ID: "abcdef123456", Title: strings.Repeat("я", 500), Time: time.Unix(0, 0)}})
+	if !strings.Contains(buf.String(), strings.Repeat("я", contextTitleMax-1)+"…") || buf.Len() > 2048 {
+		t.Errorf("output = %q", buf.String())
+	}
+}
+
+func TestInitInstallClaude(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	t.Setenv("TIDEMARK_DATA_DIR", t.TempDir())
+	t.Setenv("TIDEMARK_CONFIG_DIR", t.TempDir())
+
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"init"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("init = %d, stderr %q", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "settings.json")); err == nil {
+		t.Error("init without --install touched settings.json")
+	}
+
+	for _, want := range []string{"added SessionStart hook", "already in"} {
+		stdout.Reset()
+		if code := run(context.Background(), []string{"init", "--install", "claude"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("init --install = %d, stderr %q", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("stdout = %q, want %q", stdout.String(), want)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(root, "settings.json"))
+	if err != nil || strings.Count(string(b), " context") != 1 {
+		t.Errorf("settings = %q, %v", b, err)
+	}
+
+	if code := run(context.Background(), []string{"init", "--install", "cursor"}, &stdout, &stderr); code != 2 {
+		t.Errorf("unknown target = %d, want 2", code)
+	}
 }

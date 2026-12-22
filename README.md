@@ -51,12 +51,21 @@ tidemark search migration -n 3 --json
    id 3f9c…
 ```
 
+## Session start context
+
+```sh
+tidemark init --install claude
+```
+
+Adds a `SessionStart` hook to `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` if set). Each new Claude Code session then starts with the titles of the last 5 sessions in the same project, so the agent knows what to look up with `search` and `get`. Other settings and hooks are kept, and running it twice changes nothing. To see the text yourself, run `tidemark context` in a project folder.
+
 ## Commands
 
 | Command | What it does |
 |---------|--------------|
-| `tidemark init` | create the config, find sources, run the first sync |
+| `tidemark init` | create the config, find sources, run the first sync (`--install claude` adds the start hook) |
 | `tidemark sync` | index new and changed sessions (`--reindex` rebuilds everything) |
+| `tidemark context` | print recent sessions of the current project for the start hook (`--project`) |
 | `tidemark search <query>` | search; flags `-n`, `--project`, `--since`, `--source`, `--json` |
 | `tidemark mcp` | run the MCP server (stdin/stdout) with the `search` and `get` tools |
 | `tidemark doctor` | check config, redaction, database and sources |

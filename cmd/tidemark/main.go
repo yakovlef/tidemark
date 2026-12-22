@@ -48,9 +48,10 @@ Usage:
   tidemark <command> [flags]
 
 Commands:
-  init      create the config, find sources and run the first sync
+  init      create the config, find sources and run the first sync [--install claude]
   sync      index new and changed sessions [--source NAME] [--reindex]
   search    search the index [--json] [-n N] [--source NAME] [--project PATH] [--since YYYY-MM-DD]
+  context   print recent sessions of a project for a SessionStart hook [--project PATH]
   mcp       run the MCP server on stdin/stdout
   doctor    check config, database, sources and redaction
   version   print version
@@ -75,6 +76,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runSync(ctx, args[1:], stderr)
 	case "search":
 		return runSearch(ctx, args[1:], stdout, stderr)
+	case "context":
+		return runContext(ctx, args[1:], stdout, stderr)
 	case "mcp":
 		return runMCP(ctx, args[1:], stdout, stderr)
 	case "doctor":
@@ -211,7 +214,12 @@ Connect an agent:
 func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	install := fs.String("install", "", "also register the SessionStart hook in this tool's settings (claude)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *install != "" && *install != "claude" {
+		fmt.Fprintf(stderr, "unknown --install target %q, want claude\n", *install)
 		return 2
 	}
 
@@ -244,6 +252,23 @@ func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "no agent history found, nothing to index yet")
 	} else if code := syncAll(ctx, found, false, stderr); code != 0 {
 		return code
+	}
+
+	if *install == "claude" {
+		command, err := hookCommand()
+		if err != nil {
+			return fail(stderr, err)
+		}
+		path := claudeSettingsPath()
+		changed, err := installClaudeHook(path, command)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if changed {
+			fmt.Fprintf(stdout, "added SessionStart hook %q to %s\n", command, path)
+		} else {
+			fmt.Fprintf(stdout, "SessionStart hook already in %s, left as is\n", path)
+		}
 	}
 
 	fmt.Fprint(stdout, connect)
@@ -350,8 +375,19 @@ func runMCP(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 
+	fresh := lazySync(st, cfg, lock, log)
+
+	cwd, _ := os.Getwd()
+	srv := mcpserver.New(st, mcpserver.Options{Version: version, CWD: cwd, Exclude: os.Getenv(sessionEnv), Fresh: fresh})
+	if err := srv.Run(ctx, &mcp.IOTransport{Reader: stdin, Writer: nopCloser{stdout}}); err != nil && ctx.Err() == nil {
+		return fail(stderr, err)
+	}
+	return 0
+}
+
+func lazySync(st *store.Store, cfg config.Config, lock *flock.Flock, log *slog.Logger) func(ctx context.Context) {
 	var mu sync.Mutex
-	fresh := func(ctx context.Context) {
+	return func(ctx context.Context) {
 		mu.Lock()
 		defer mu.Unlock()
 		last, err := st.Meta(ctx, lastSyncKey)
@@ -379,13 +415,6 @@ func runMCP(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		log.Info("sync done", "took", time.Since(start).Round(time.Millisecond))
 	}
-
-	cwd, _ := os.Getwd()
-	srv := mcpserver.New(st, mcpserver.Options{Version: version, CWD: cwd, Exclude: os.Getenv(sessionEnv), Fresh: fresh})
-	if err := srv.Run(ctx, &mcp.IOTransport{Reader: stdin, Writer: nopCloser{stdout}}); err != nil && ctx.Err() == nil {
-		return fail(stderr, err)
-	}
-	return 0
 }
 
 func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
