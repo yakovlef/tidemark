@@ -14,6 +14,8 @@ type Session struct {
 	Project string
 	Branch  string
 	Title   string
+	// ReplacedBy is set when the session is a superseded note.
+	ReplacedBy string
 }
 
 type Turn struct {
@@ -29,10 +31,10 @@ func (s *Store) Around(ctx context.Context, id string, neighbours int) (Session,
 	var ses Session
 	var seq int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT ses.id, ses.source, ses.project, ses.branch, ses.title, seg.seq
+		SELECT ses.id, ses.source, ses.project, ses.branch, ses.title, seg.seq, `+replacedBy+`
 		FROM segments seg JOIN sessions ses ON ses.id = seg.session_id
 		WHERE seg.id = ?`, id).
-		Scan(&ses.ID, &ses.Source, &ses.Project, &ses.Branch, &ses.Title, &seq)
+		Scan(&ses.ID, &ses.Source, &ses.Project, &ses.Branch, &ses.Title, &seq, &ses.ReplacedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ses, nil, ErrNotFound
 	}

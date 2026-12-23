@@ -311,7 +311,7 @@ func TestContext(t *testing.T) {
 
 func TestContextTruncatesTitles(t *testing.T) {
 	var buf bytes.Buffer
-	writeContext(&buf, []store.RecentSession{{ID: "abcdef123456", Title: strings.Repeat("я", 500), Time: time.Unix(0, 0)}})
+	writeContext(&buf, []store.RecentSession{{ID: "abcdef123456", Title: strings.Repeat("я", 500), Time: time.Unix(0, 0)}}, nil)
 	if !strings.Contains(buf.String(), strings.Repeat("я", contextTitleMax-1)+"…") || buf.Len() > 2048 {
 		t.Errorf("output = %q", buf.String())
 	}

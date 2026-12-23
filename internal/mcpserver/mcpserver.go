@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/yakovlef/tidemark/internal/index"
 	"github.com/yakovlef/tidemark/internal/search"
 	"github.com/yakovlef/tidemark/internal/store"
 )
@@ -25,7 +26,9 @@ type Options struct {
 	Version string
 	CWD     string
 	Exclude string
-	// Fresh runs before every tool call to bring the index up to date. Its errors must not fail the call.
+	// Patterns are the user's redaction regexes, applied to notes.
+	Patterns []string
+	// Fresh runs before every read tool call to bring the index up to date. Its errors must not fail the call.
 	Fresh func(ctx context.Context)
 }
 
@@ -45,6 +48,8 @@ type Hit struct {
 	Title     string `json:"title"`
 	Time      string `json:"time"`
 	Snippet   string `json:"snippet"`
+	// ReplacedBy is the id of the note that superseded this one.
+	ReplacedBy string `json:"replaced_by,omitempty"`
 }
 
 type SearchOut struct {
@@ -65,6 +70,18 @@ type GetOut struct {
 	Title      string `json:"title"`
 	Text       string `json:"text"`
 	NextCursor string `json:"next_cursor,omitempty"`
+	ReplacedBy string `json:"replaced_by,omitempty"`
+}
+
+type NoteIn struct {
+	Text     string   `json:"text" jsonschema:"the decision, convention or fact, self-contained"`
+	Vault    string   `json:"vault,omitempty" jsonschema:"named group for the note, e.g. youtube"`
+	Tags     []string `json:"tags,omitempty" jsonschema:"keywords that help find the note later"`
+	Replaces string   `json:"replaces,omitempty" jsonschema:"id of an older note this one supersedes"`
+}
+
+type NoteOut struct {
+	ID string `json:"id"`
 }
 
 func New(st *store.Store, opt Options) *mcp.Server {
@@ -101,9 +118,14 @@ func New(st *store.Store, opt Options) *mcp.Server {
 			hit := Hit{
 				ID: h.ID, SessionID: h.SessionID, Source: h.Source, Project: h.Project, Title: h.Title,
 				Time: h.Time.Local().Format(timeFormat), Snippet: strings.Join(strings.Fields(h.Snippet), " "),
+				ReplacedBy: h.ReplacedBy,
 			}
 			out.Hits = append(out.Hits, hit)
-			fmt.Fprintf(&b, "%d. %s\n   %s · %s · %s\n   %s\n   id: %s\n\n", i+1, hit.Title, hit.Project, hit.Time, hit.Source, hit.Snippet, hit.ID)
+			fmt.Fprintf(&b, "%d. %s\n   %s · %s · %s\n   %s\n   id: %s\n", i+1, hit.Title, hit.Project, hit.Time, hit.Source, hit.Snippet, hit.ID)
+			if hit.ReplacedBy != "" {
+				fmt.Fprintf(&b, "   outdated, replaced by note %s\n", hit.ReplacedBy)
+			}
+			b.WriteByte('\n')
 		}
 		if len(hits) == 0 {
 			b.WriteString("no matches")
@@ -140,12 +162,29 @@ func New(st *store.Store, opt Options) *mcp.Server {
 
 		full := render(ses, turns, in.ID)
 		page, next := cut(full, from)
-		out := GetOut{ID: in.ID, SessionID: ses.ID, Source: ses.Source, Project: ses.Project, Title: ses.Title, Text: page}
+		out := GetOut{ID: in.ID, SessionID: ses.ID, Source: ses.Source, Project: ses.Project, Title: ses.Title, Text: page, ReplacedBy: ses.ReplacedBy}
 		if next > 0 {
 			out.NextCursor = strconv.Itoa(next)
 			page += fmt.Sprintf("\n\n[cut, call get with cursor %q for the rest]", out.NextCursor)
 		}
 		return text(page), out, nil
+	})
+
+	additive := false
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "note",
+		Description: "Save a note to the user's local memory. Call it only when the user asks to remember or save " +
+			"a decision, convention or fact for later. It is linked to the current project and found by search. " +
+			"To change an earlier note, pass its id as replaces.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &additive},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in NoteIn) (*mcp.CallToolResult, NoteOut, error) {
+		id, err := index.AddNote(ctx, st, opt.Patterns, store.Note{
+			Text: in.Text, Project: opt.CWD, Vault: in.Vault, Tags: in.Tags, Replaces: in.Replaces,
+		})
+		if err != nil {
+			return nil, NoteOut{}, err
+		}
+		return text("saved note " + id), NoteOut{ID: id}, nil
 	})
 
 	return srv
@@ -158,6 +197,9 @@ func render(ses store.Session, turns []store.Turn, id string) string {
 		fmt.Fprintf(&b, " · %s", ses.Branch)
 	}
 	fmt.Fprintf(&b, " · %s · session %s\n", ses.Source, ses.ID)
+	if ses.ReplacedBy != "" {
+		fmt.Fprintf(&b, "outdated, replaced by note %s\n", ses.ReplacedBy)
+	}
 	for _, t := range turns {
 		fmt.Fprintf(&b, "\n## turn %d", t.Seq)
 		if t.Part > 1 {

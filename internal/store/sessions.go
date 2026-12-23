@@ -12,8 +12,8 @@ type RecentSession struct {
 }
 
 func (s *Store) RecentSessions(ctx context.Context, project, exclude string, limit int) ([]RecentSession, error) {
-	q := "SELECT ses.id, ses.title, ses.ended_at FROM sessions ses WHERE 1 = 1"
-	var args []any
+	q := "SELECT ses.id, ses.title, ses.ended_at FROM sessions ses WHERE ses.source != ?"
+	args := []any{NoteSource}
 	if project != "" {
 		q += " AND " + projectClause
 		args = append(args, projectArgs(project)...)

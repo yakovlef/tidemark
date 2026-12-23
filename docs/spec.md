@@ -92,6 +92,7 @@ CREATE TABLE segments (id TEXT PRIMARY KEY, session_id TEXT, seq INT, part INT, 
 CREATE INDEX segments_order ON segments(session_id, seq, part);
 CREATE TABLE cards    (session_id TEXT PRIMARY KEY, title TEXT, summary TEXT, questions TEXT, keywords TEXT,
                        model TEXT, prompt_version INT, created_at INT);  -- v0.3
+CREATE TABLE notes    (id TEXT PRIMARY KEY, vault TEXT, tags TEXT, replaces TEXT);  -- id = segments.id
 CREATE VIRTUAL TABLE fts USING fts5(title, keywords, questions, atoms, summary, text,
                        tokenize='porter unicode61 remove_diacritics 2');
 ```
@@ -106,7 +107,7 @@ CREATE VIRTUAL TABLE fts USING fts5(title, keywords, questions, atoms, summary, 
 1. The query is tokenized, and each term is quoted. The last term gets a prefix `*`.
 2. Run an AND query first. If it returns fewer than `limit` hits, OR results are appended below.
 3. `bm25(fts, 4, 3, 3, 2, 2, 1)` weights the columns title, keywords, questions, atoms, summary, text. The top 50 are taken.
-4. Rerank in Go: `score = -bm25 × max(0.2, 0.5^(age_days/120)) × (1.5 if same project as cwd)`.
+4. Rerank in Go: `score = -bm25 × max(0.2, 0.5^(age_days/120)) × (1.5 if same project as cwd)`. Notes don't decay: a current note gets ×2, a superseded one ×0.5 and always sorts below the current notes.
 5. At most 2 hits per session.
 6. Filters: `source`, `project` (cwd prefix), `since`. The default limit is 8.
 
@@ -136,7 +137,7 @@ Commands use stdlib `flag` with a subcommand switch.
 - `tidemark search <q> [--json]`
 - `tidemark mcp`
 - `tidemark doctor` checks paths, DB, FTS5, last error per source and a redaction self-test.
-- v0.2: `tidemark note <text> [--vault X]`, `tidemark notes [--vault X] [--project P]` (list, `--delete id`).
+- v0.2: `tidemark note <text> [--vault X] [--tags a,b] [--replaces ID]`, `tidemark notes [--vault X] [--project P] [--all] [--json]` (list, `--delete id`).
 - v0.2: `tidemark context [--project P]` prints a short summary for a session start hook: the last 5 session titles in the project plus its current notes (≤2 KB). `init --install claude` registers it as a Claude Code SessionStart hook.
 - v0.2: `tidemark daemon` polls mtime every 60 s (no fsnotify), plus `daemon install` (launchd/systemd).
 - v0.3: `tidemark cards run [--budget-usd X] [--dry-run] [--refresh]`

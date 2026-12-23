@@ -145,3 +145,35 @@ func TestGetCursor(t *testing.T) {
 		t.Errorf("pages do not add up, %d bytes", got.Len())
 	}
 }
+
+func TestNote(t *testing.T) {
+	cs, calls := connect(t, "turn zero")
+
+	var saved, updated NoteOut
+	text := call(t, cs, "note", map[string]any{"text": "use pgx for postgres", "vault": "shop", "tags": []string{"db"}}, &saved)
+	if saved.ID == "" || text != "saved note "+saved.ID || *calls != 0 {
+		t.Fatalf("text = %q, id = %q, fresh calls %d", text, saved.ID, *calls)
+	}
+	call(t, cs, "note", map[string]any{"text": "use sqlc with pgx", "replaces": saved.ID}, &updated)
+
+	var out SearchOut
+	text = call(t, cs, "search", map[string]any{"query": "pgx"}, &out)
+	if len(out.Hits) != 2 || out.Hits[0].ID != updated.ID || out.Hits[0].Source != "note" || out.Hits[1].ReplacedBy != updated.ID {
+		t.Fatalf("hits = %+v", out.Hits)
+	}
+	if !strings.Contains(text, "replaced by note "+updated.ID) {
+		t.Errorf("text = %q", text)
+	}
+
+	var got GetOut
+	text = call(t, cs, "get", map[string]any{"id": saved.ID}, &got)
+	if !strings.Contains(text, "use pgx for postgres") || !strings.Contains(text, "replaced by note "+updated.ID) || got.ReplacedBy != updated.ID {
+		t.Errorf("get = %q", text)
+	}
+
+	for _, args := range []map[string]any{{"text": ""}, {"text": "x", "replaces": "nope"}} {
+		if res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "note", Arguments: args}); err != nil || !res.IsError {
+			t.Errorf("note %v: %v, %v", args, res, err)
+		}
+	}
+}

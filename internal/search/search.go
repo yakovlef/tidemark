@@ -18,6 +18,8 @@ const (
 	halfLifeDays = 120
 	minDecay     = 0.2
 	projectBoost = 1.5
+	noteBoost    = 2.0
+	stalePenalty = 0.5
 )
 
 type Query struct {
@@ -40,6 +42,8 @@ type Hit struct {
 	Time      time.Time `json:"time"`
 	Snippet   string    `json:"snippet"`
 	Score     float64   `json:"score"`
+	// ReplacedBy is the id of the note that superseded this one.
+	ReplacedBy string `json:"replaced_by,omitempty"`
 }
 
 func Search(ctx context.Context, st *store.Store, q Query) ([]Hit, error) {
@@ -86,16 +90,34 @@ func Search(ctx context.Context, st *store.Store, q Query) ([]Hit, error) {
 
 func rank(cands []store.Candidate, q Query) []Hit {
 	hits := make([]Hit, 0, len(cands))
+	lowestNote := math.Inf(1)
 	for _, c := range cands {
 		t := time.Unix(c.TS, 0)
-		score := -c.BM25 * decay(q.Now.Sub(t))
+		score := -c.BM25
+		// Notes don't decay with age: an outdated one is superseded instead.
+		switch {
+		case c.Source != store.NoteSource:
+			score *= decay(q.Now.Sub(t))
+		case c.ReplacedBy == "":
+			score *= noteBoost
+		default:
+			score *= stalePenalty
+		}
 		if sameProject(c.Project, q.CWD) {
 			score *= projectBoost
 		}
+		if c.Source == store.NoteSource && c.ReplacedBy == "" {
+			lowestNote = min(lowestNote, score)
+		}
 		hits = append(hits, Hit{
 			ID: c.ID, SessionID: c.SessionID, Source: c.Source, Project: c.Project,
-			Title: c.Title, Time: t, Snippet: c.Snippet, Score: score,
+			Title: c.Title, Time: t, Snippet: c.Snippet, Score: score, ReplacedBy: c.ReplacedBy,
 		})
+	}
+	for i := range hits {
+		if hits[i].ReplacedBy != "" {
+			hits[i].Score = min(hits[i].Score, lowestNote*0.99)
+		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
 	return hits

@@ -22,10 +22,10 @@ func TestOpenMigrates(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := s.SchemaVersion(ctx)
-	if err != nil || v != 1 {
-		t.Fatalf("schema version = %d, %v; want 1", v, err)
+	if err != nil || v != 2 {
+		t.Fatalf("schema version = %d, %v; want 2", v, err)
 	}
-	for _, table := range []string{"meta", "files", "sessions", "segments", "fts"} {
+	for _, table := range []string{"meta", "files", "sessions", "segments", "fts", "notes"} {
 		var n int
 		err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE name = ?", table).Scan(&n)
 		if err != nil || n != 1 {
@@ -49,8 +49,8 @@ func TestReopenIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s2.Close() }()
-	if v, _ := s2.SchemaVersion(context.Background()); v != 1 {
-		t.Fatalf("schema version after reopen = %d, want 1", v)
+	if v, _ := s2.SchemaVersion(context.Background()); v != 2 {
+		t.Fatalf("schema version after reopen = %d, want 2", v)
 	}
 }
 
