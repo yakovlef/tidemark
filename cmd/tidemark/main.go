@@ -51,7 +51,9 @@ Commands:
   init      create the config, find sources and run the first sync [--install claude]
   sync      index new and changed sessions [--source NAME] [--reindex]
   search    search the index [--json] [-n N] [--source NAME] [--project PATH] [--since YYYY-MM-DD]
-  context   print recent sessions of a project for a SessionStart hook [--project PATH]
+  note      save a note <text> [--vault NAME] [--tags a,b] [--replaces ID]
+  notes     list notes [--vault NAME] [--project PATH] [--all] [--json] [--delete ID]
+  context   print recent sessions and notes of a project for a SessionStart hook [--project PATH]
   mcp       run the MCP server on stdin/stdout
   doctor    check config, database, sources and redaction
   version   print version
@@ -76,6 +78,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runSync(ctx, args[1:], stderr)
 	case "search":
 		return runSearch(ctx, args[1:], stdout, stderr)
+	case "note":
+		return runNote(ctx, args[1:], stdout, stderr)
+	case "notes":
+		return runNotes(ctx, args[1:], stdout, stderr)
 	case "context":
 		return runContext(ctx, args[1:], stdout, stderr)
 	case "mcp":
@@ -284,17 +290,9 @@ func runSearch(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	project := fs.String("project", "", "only this project path and its subfolders")
 	since := fs.String("since", "", "only turns from this date on, YYYY-MM-DD")
 
-	// flag stops at the first word, so parse again after each one to allow flags after the query.
-	var words []string
-	for {
-		if err := fs.Parse(args); err != nil {
-			return 2
-		}
-		if fs.NArg() == 0 {
-			break
-		}
-		words = append(words, fs.Arg(0))
-		args = fs.Args()[1:]
+	words, err := parseWords(fs, args)
+	if err != nil {
+		return 2
 	}
 	if len(words) == 0 {
 		fmt.Fprintln(stderr, "usage: tidemark search <query> [flags]")
@@ -342,11 +340,30 @@ func runSearch(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	home, _ := os.UserHomeDir()
 	for i, h := range hits {
+		id := h.ID
+		if h.ReplacedBy != "" {
+			id += " (outdated, replaced by note " + h.ReplacedBy + ")"
+		}
 		fmt.Fprintf(stdout, "%d. %s\n   %s · %s · %s\n   %s\n   id %s\n\n",
 			i+1, h.Title, shortPath(h.Project, home), h.Time.Local().Format("2006-01-02 15:04"), h.Source,
-			strings.Join(strings.Fields(h.Snippet), " "), h.ID)
+			strings.Join(strings.Fields(h.Snippet), " "), id)
 	}
 	return 0
+}
+
+// parseWords parses flags placed before, between and after the positional words.
+func parseWords(fs *flag.FlagSet, args []string) ([]string, error) {
+	var words []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return words, nil
+		}
+		words = append(words, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
 }
 
 func runMCP(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -378,7 +395,7 @@ func runMCP(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fresh := lazySync(st, cfg, lock, log)
 
 	cwd, _ := os.Getwd()
-	srv := mcpserver.New(st, mcpserver.Options{Version: version, CWD: cwd, Exclude: os.Getenv(sessionEnv), Fresh: fresh})
+	srv := mcpserver.New(st, mcpserver.Options{Version: version, CWD: cwd, Exclude: os.Getenv(sessionEnv), Patterns: cfg.Redact.Patterns, Fresh: fresh})
 	if err := srv.Run(ctx, &mcp.IOTransport{Reader: stdin, Writer: nopCloser{stdout}}); err != nil && ctx.Err() == nil {
 		return fail(stderr, err)
 	}

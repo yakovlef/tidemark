@@ -19,6 +19,8 @@ import (
 const (
 	contextSessions = 5
 	contextTitleMax = 80
+	contextNoteMax  = 200
+	contextMax      = 2 << 10
 	contextHint     = "Call the tidemark MCP tools `search` and `get` for details of earlier work."
 )
 
@@ -85,19 +87,37 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if err != nil {
 		return fail(stderr, err)
 	}
-	if len(sessions) == 0 {
+	notes, err := st.Notes(ctx, store.NoteFilter{Project: filepath.Clean(dir)})
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if len(sessions) == 0 && len(notes) == 0 {
 		return 0
 	}
-	writeContext(stdout, sessions)
+	writeContext(stdout, sessions, notes)
 	return 0
 }
 
-func writeContext(w io.Writer, sessions []store.RecentSession) {
-	fmt.Fprintln(w, "Recent sessions in this project (tidemark):")
-	for _, s := range sessions {
-		fmt.Fprintf(w, "- %s %s (%.8s)\n", s.Time.Local().Format("2006-01-02"), truncate(s.Title, contextTitleMax), s.ID)
+func writeContext(w io.Writer, sessions []store.RecentSession, notes []store.Note) {
+	var b strings.Builder
+	if len(sessions) > 0 {
+		b.WriteString("Recent sessions in this project (tidemark):\n")
+		for _, s := range sessions {
+			fmt.Fprintf(&b, "- %s %s (%.8s)\n", s.Time.Local().Format("2006-01-02"), truncate(s.Title, contextTitleMax), s.ID)
+		}
 	}
-	fmt.Fprintln(w, contextHint)
+	if len(notes) > 0 {
+		header := "Notes for this project (tidemark):\n"
+		for _, n := range notes {
+			line := fmt.Sprintf("- %s (note %s)\n", truncate(n.Text, contextNoteMax), n.ID)
+			if b.Len()+len(header)+len(line)+len(contextHint)+1 > contextMax {
+				break
+			}
+			b.WriteString(header + line)
+			header = ""
+		}
+	}
+	fmt.Fprintf(w, "%s%s\n", b.String(), contextHint)
 }
 
 func truncate(s string, n int) string {

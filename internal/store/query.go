@@ -21,6 +21,8 @@ type Candidate struct {
 	TS        int64
 	Snippet   string
 	BM25      float64
+	// ReplacedBy is the id of the note that superseded this one.
+	ReplacedBy string
 }
 
 // Candidates returns up to limit segments matching an FTS5 expression, best bm25 first,
@@ -28,7 +30,8 @@ type Candidate struct {
 func (s *Store) Candidates(ctx context.Context, match string, f Filter, perSession, limit int) ([]Candidate, error) {
 	q := `
 		SELECT fts.rowid, seg.id, seg.session_id, ses.source, ses.project, ses.title, seg.ts,
-		       bm25(fts, 4, 3, 3, 2, 2, 1) AS score
+		       bm25(fts, 4, 3, 3, 2, 2, 1) AS score,
+		       ` + replacedBy + ` AS replaced_by
 		FROM fts
 		JOIN segments seg ON seg.rowid = fts.rowid
 		JOIN sessions ses ON ses.id = seg.session_id
@@ -51,7 +54,7 @@ func (s *Store) Candidates(ctx context.Context, match string, f Filter, perSessi
 		args = append(args, f.Since)
 	}
 	q = `
-		SELECT c.id, c.session_id, c.source, c.project, c.title, c.ts, snippet(fts, -1, '', '', '…', 48), c.score
+		SELECT c.id, c.session_id, c.source, c.project, c.title, c.ts, snippet(fts, -1, '', '', '…', 48), c.score, c.replaced_by
 		FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY session_id ORDER BY score) AS n FROM (` + q + `))
 		      WHERE n <= ? ORDER BY score LIMIT ?) c
 		JOIN fts ON fts.rowid = c.rowid
@@ -67,7 +70,7 @@ func (s *Store) Candidates(ctx context.Context, match string, f Filter, perSessi
 	var out []Candidate
 	for rows.Next() {
 		var c Candidate
-		if err := rows.Scan(&c.ID, &c.SessionID, &c.Source, &c.Project, &c.Title, &c.TS, &c.Snippet, &c.BM25); err != nil {
+		if err := rows.Scan(&c.ID, &c.SessionID, &c.Source, &c.Project, &c.Title, &c.TS, &c.Snippet, &c.BM25, &c.ReplacedBy); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

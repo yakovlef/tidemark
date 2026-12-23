@@ -216,3 +216,27 @@ func TestSnippetAndMetadata(t *testing.T) {
 		t.Fatalf("time = %v", h.Time)
 	}
 }
+
+func TestNotesRanking(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	addSession(t, st, "s1", "claudecode", "/p", "", seg{text: "font font font for thumbnails"})
+	for _, n := range []store.Note{
+		{ID: "old", Text: "thumbnails font Inter", Project: "/p"},
+		{ID: "new", Text: "for the thumbnails of every video we now pick the Manrope font", Project: "/p", Replaces: "old"},
+	} {
+		n.Time = now.AddDate(-1, 0, 0)
+		if err := st.AddNote(ctx, n, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := run(t, st, Query{Text: "thumbnails font"})
+	pos := map[string]int{}
+	for i, id := range got {
+		pos[id] = i
+	}
+	if len(got) != 3 || got[0] != "new" || pos["old"] < pos["new"] {
+		t.Errorf("hits = %v", got)
+	}
+}

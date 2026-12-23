@@ -57,7 +57,19 @@ tidemark search migration -n 3 --json
 tidemark init --install claude
 ```
 
-Adds a `SessionStart` hook to `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` if set). Each new Claude Code session then starts with the titles of the last 5 sessions in the same project, so the agent knows what to look up with `search` and `get`. Other settings and hooks are kept, and running it twice changes nothing. To see the text yourself, run `tidemark context` in a project folder.
+Adds a `SessionStart` hook to `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` if set). Each new Claude Code session then starts with the titles of the last 5 sessions and the current notes of the same project, so the agent knows what to look up with `search` and `get`. Other settings and hooks are kept, and running it twice changes nothing. To see the text yourself, run `tidemark context` in a project folder.
+
+## Notes
+
+Ask the agent to remember something ("remember that thumbnails use the Inter font") and it saves a note with the `note` tool. Or do it yourself:
+
+```sh
+tidemark note "thumbnails use the Inter font" --vault youtube --tags design
+tidemark notes --vault youtube
+tidemark note "thumbnails use the Manrope font" --replaces <id>
+```
+
+A note belongs to the folder it was saved in, ranks above history in search and appears in the session start context. A replaced note stays searchable, ranks below current ones and shows what replaced it. Secrets are masked as everywhere else.
 
 ## Commands
 
@@ -65,9 +77,11 @@ Adds a `SessionStart` hook to `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/set
 |---------|--------------|
 | `tidemark init` | create the config, find sources, run the first sync (`--install claude` adds the start hook) |
 | `tidemark sync` | index new and changed sessions (`--reindex` rebuilds everything) |
-| `tidemark context` | print recent sessions of the current project for the start hook (`--project`) |
+| `tidemark context` | print recent sessions and notes of the current project for the start hook (`--project`) |
+| `tidemark note <text>` | save a note and print its id (`--vault`, `--tags`, `--replaces`) |
+| `tidemark notes` | list current notes; `--vault`, `--project`, `--all`, `--json`, `--delete ID` |
 | `tidemark search <query>` | search; flags `-n`, `--project`, `--since`, `--source`, `--json` |
-| `tidemark mcp` | run the MCP server (stdin/stdout) with the `search` and `get` tools |
+| `tidemark mcp` | run the MCP server (stdin/stdout) with the `search`, `get` and `note` tools |
 | `tidemark doctor` | check config, redaction, database and sources |
 | `tidemark version` | print the version |
 
@@ -94,7 +108,7 @@ v0.1 indexes Claude Code history only. Codex sessions come in v0.2.
   patterns = ['acme-\w+']
   ```
 
-- The index lives in `~/.local/share/tidemark/tidemark.db`. Delete it any time, `tidemark sync` rebuilds it.
+- The index lives in `~/.local/share/tidemark/tidemark.db`. `tidemark sync` rebuilds the history part if you delete it, but notes live only there and would be lost.
 - Results from the session you are in right now are skipped, so a search never finds itself.
 
 ## Paths
