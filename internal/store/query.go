@@ -39,8 +39,8 @@ func (s *Store) Candidates(ctx context.Context, match string, f Filter, perSessi
 		args = append(args, f.Source)
 	}
 	if f.Project != "" {
-		q += " AND (ses.project = ? OR ses.project LIKE ? ESCAPE '\\')"
-		args = append(args, f.Project, escapeLike(strings.TrimSuffix(f.Project, "/"))+"/%")
+		q += " AND " + projectClause
+		args = append(args, projectArgs(f.Project)...)
 	}
 	if f.Exclude != "" {
 		q += " AND seg.session_id != ?"
@@ -73,6 +73,12 @@ func (s *Store) Candidates(ctx context.Context, match string, f Filter, perSessi
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+const projectClause = "(ses.project = ? OR ses.project LIKE ? ESCAPE '\\')"
+
+func projectArgs(project string) []any {
+	return []any{project, escapeLike(strings.TrimSuffix(project, "/")) + "/%"}
 }
 
 func escapeLike(s string) string {

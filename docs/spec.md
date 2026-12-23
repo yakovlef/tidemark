@@ -131,7 +131,7 @@ Golden tests run 20 queries on a synthetic corpus in CI. Target: p95 under 100 m
 
 Commands use stdlib `flag` with a subcommand switch.
 
-- `tidemark init` creates the config, detects sources with file counts, runs the first sync, and prints connect commands (`claude mcp add tidemark -- tidemark mcp`, Codex `config.toml` block). It never writes other tools' configs.
+- `tidemark init` creates the config, detects sources with file counts, runs the first sync, and prints connect commands (`claude mcp add tidemark -- tidemark mcp`, Codex `config.toml` block). It never writes other tools' configs, except `--install claude` (v0.2), which adds the SessionStart hook to `~/.claude/settings.json`.
 - `tidemark sync [--source X] [--reindex]` shows progress on stderr.
 - `tidemark search <q> [--json]`
 - `tidemark mcp`

@@ -26,13 +26,15 @@ type Source struct{ root string }
 
 func New(root string) *Source { return &Source{root: root} }
 
-func DefaultRoot() string {
+func ConfigDir() string {
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
-		return filepath.Join(d, "projects")
+		return d
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".claude", "projects")
+	return filepath.Join(home, ".claude")
 }
+
+func DefaultRoot() string { return filepath.Join(ConfigDir(), "projects") }
 
 func (s *Source) Name() string { return "claudecode" }
 
